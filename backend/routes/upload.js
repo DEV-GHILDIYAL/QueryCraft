@@ -14,57 +14,43 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
 });
 
-/**
- * Sanitize column names: remove special chars, replace spaces with underscores, lowercase.
- */
 function sanitizeColumnName(name) {
   if (!name) return 'unnamed_column';
-  return name.toString()
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '_')
-    .replace(/^_+|_+$/g, '');
+  return name.toString().trim().toLowerCase().replace(/[^a-z0-9]/g, '_').replace(/^_+|_+$/g, '');
 }
 
-/**
- * Detect type of a value. Fallback to TEXT.
- */
 function detectType(value) {
   if (value === null || value === undefined || value === '') return 'TEXT';
-  if (!isNaN(value) && !isNaN(parseFloat(value))) return 'REAL';
-  if (!isNaN(Date.parse(value))) return 'TEXT'; // SQLite stores dates as TEXT
+  if (!isNaN(value) && !isNaN(parseFloat(value))) return 'DOUBLE PRECISION';
   return 'TEXT';
 }
 
 router.post('/', upload.single('file'), async (req, res) => {
   const { file } = req;
-  const userId = req.headers['x-user-id'] || 'default'; // Temporary user identification
+  const tenantId = req.headers['x-tenant-id'] || 'default';
 
-  if (!file) {
-    return res.status(400).json({ error: 'No file uploaded' });
-  }
+  if (!file) return res.status(400).json({ error: 'No file uploaded' });
 
-  const tableName = sanitizeColumnName(path.parse(file.originalname).name);
+  const baseTableName = sanitizeColumnName(path.parse(file.originalname).name);
   const results = [];
   const columns = new Set();
   const columnTypes = {};
 
   try {
+    // 1. Parse File for Type Detection (Limited to 1000 rows for performance)
     if (file.originalname.endsWith('.csv')) {
       await new Promise((resolve, reject) => {
         fs.createReadStream(file.path)
           .pipe(csv())
           .on('data', (data) => {
-            // Skip empty rows
             if (Object.values(data).every(val => !val)) return;
-            
-            if (results.length < 1000) { // Limit initial parse for type detection
+            if (results.length < 1000) {
               results.push(data);
               Object.entries(data).forEach(([key, value]) => {
-                const sanitizedKey = sanitizeColumnName(key);
-                columns.add(sanitizedKey);
-                if (!columnTypes[sanitizedKey] || columnTypes[sanitizedKey] === 'TEXT') {
-                  columnTypes[sanitizedKey] = detectType(value);
+                const sanKey = sanitizeColumnName(key);
+                columns.add(sanKey);
+                if (!columnTypes[sanKey] || columnTypes[sanKey] === 'TEXT') {
+                  columnTypes[sanKey] = detectType(value);
                 }
               });
             }
@@ -72,53 +58,65 @@ router.post('/', upload.single('file'), async (req, res) => {
           .on('end', resolve)
           .on('error', reject);
       });
-    } else if (file.originalname.endsWith('.xlsx') || file.originalname.endsWith('.xls')) {
+    } else if (file.originalname.endsWith('.xlsx')) {
       const workbook = xlsx.readFile(file.path);
-      const sheetName = workbook.SheetNames[0];
-      const sheet = workbook.Sheets[sheetName];
-      const data = xlsx.utils.sheet_to_json(sheet);
-      
+      const data = xlsx.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
       data.forEach(row => {
-        if (Object.values(row).every(val => !val)) return;
-        results.push(row);
-        Object.entries(row).forEach(([key, value]) => {
-          const sanitizedKey = sanitizeColumnName(key);
-          columns.add(sanitizedKey);
-          if (!columnTypes[sanitizedKey] || columnTypes[sanitizedKey] === 'TEXT') {
-            columnTypes[sanitizedKey] = detectType(value);
-          }
-        });
+        if (results.length < 1000) {
+          results.push(row);
+          Object.entries(row).forEach(([key, value]) => {
+            const sanKey = sanitizeColumnName(key);
+            columns.add(sanKey);
+            if (!columnTypes[sanKey] || columnTypes[sanKey] === 'TEXT') {
+              columnTypes[sanKey] = detectType(value);
+            }
+          });
+        }
       });
     }
 
-    // Create Table
-    const colDef = Array.from(columns).map(col => `"${col}" ${columnTypes[col] || 'TEXT'}`).join(', ');
-    await dbManager.run(userId, `DROP TABLE IF EXISTS "${tableName}"`);
-    await dbManager.run(userId, `CREATE TABLE "${tableName}" (${colDef})`);
-
-    // Insert Data
-    const insertData = async () => {
-      const placeholders = Array.from(columns).map(() => '?').join(', ');
-      const sql = `INSERT INTO "${tableName}" (${Array.from(columns).map(c => `"${c}"`).join(', ')}) VALUES (${placeholders})`;
+    // 2. Create Table with tenant_id and RLS
+    const colDef = Array.from(columns).map(c => `"${c}" ${columnTypes[c]}`).join(', ');
+    
+    await dbManager.withTenant(tenantId, async (client) => {
+      // DROP existing (optional safety)
+      await client.query(`DROP TABLE IF EXISTS "${baseTableName}"`);
       
+      // CREATE table with tenant_id
+      await client.query(`CREATE TABLE "${baseTableName}" (
+        tenant_id UUID NOT NULL DEFAULT current_setting('app.current_tenant_id')::uuid,
+        ${colDef}
+      )`);
+
+      // ENABLE RLS
+      await client.query(`ALTER TABLE "${baseTableName}" ENABLE ROW LEVEL SECURITY`);
+      await client.query(`CREATE POLICY tenant_isolation_${baseTableName} ON "${baseTableName}" USING (tenant_id = current_setting('app.current_tenant_id')::uuid)`);
+
+      // INSERT Data (Batched or sequential for now)
+      const cols = Array.from(columns);
+      const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
+      const sql = `INSERT INTO "${baseTableName}" (${cols.map(c => `"${c}"`).join(', ')}) VALUES (${placeholders})`;
+
       for (const row of results) {
-        const values = Array.from(columns).map(col => {
-          // Find original key that matches sanitized column
+        const values = cols.map(col => {
           const originalKey = Object.keys(row).find(k => sanitizeColumnName(k) === col);
           return row[originalKey] || null;
         });
-        await dbManager.run(userId, sql, values);
+        await client.query(sql, values);
       }
-    };
 
-    await insertData();
+      // 3. Register Dataset Metadata
+      await client.query(
+        'INSERT INTO datasets (tenant_id, name, status, row_count) VALUES ($1, $2, $3, $4)',
+        [tenantId, baseTableName, 'ready', results.length]
+      );
+    });
 
-    // Clean up uploaded file
-    fs.unlinkSync(file.path);
+    if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
 
     res.json({
-      message: 'File uploaded and table created successfully',
-      tableName,
+      message: 'File uploaded and table created successfully with RLS',
+      tableName: baseTableName,
       columns: Array.from(columns),
       rowCount: results.length
     });

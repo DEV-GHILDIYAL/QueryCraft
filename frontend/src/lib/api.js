@@ -7,9 +7,12 @@ const api = axios.create({
 
 // Request interceptor to add JWT token
 api.interceptors.request.use((config) => {
-  const { token } = useStore.getState();
+  const { token, tenantId } = useStore.getState();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (tenantId) {
+    config.headers['x-tenant-id'] = tenantId;
   }
   return config;
 });

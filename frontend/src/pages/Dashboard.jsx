@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { 
-  Play, Plus, Save, Trash2,
+  Play, Plus, Save, Trash2, Sparkles, Sigma, GitMerge, Activity, 
   Table as TableIcon, FileCode, Columns, Layers, 
   BookOpen, Award, Home, Briefcase, Code, AlertCircle, Loader,
   ChevronLeft, LogOut, Database, Settings, Layout, Upload
@@ -26,15 +26,53 @@ export default function Dashboard() {
     activeTabId,
     setActiveTab,
     updateTabState,
-    getActiveTab
+    getActiveTab,
+    history,
+    setHistory
   } = useStore();
 
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState('');
   const [activeViewTab, setActiveViewTab] = useState('sql'); // sql vs results
   const [activeModule, setActiveModule] = useState('practice'); // practice, learn, exams, home
+  const [activeLesson, setActiveLesson] = useState(null);
   const [generatedSql, setGeneratedSql] = useState('-- Connect blocks to see SQL');
   const [isSaving, setIsSaving] = useState(false);
+
+  // ... (existing helper function calls)
+
+  const handleStartLesson = (lesson) => {
+    setActiveLesson(lesson);
+    setActiveModule('practice');
+    // For now, we don't clear the canvas to let users experiment, 
+    // but in a real app we'd load a template if defined.
+  };
+
+  const checkAnswer = async () => {
+    if (!activeLesson || !activeTab) return;
+
+    // 1. Basic block validation
+    const queryJson = generateQueryJson(activeTab.nodes, activeTab.edges);
+    const nodes = activeTab.nodes;
+
+    // Check if target table is used
+    if (queryJson.table !== activeLesson.targetTable) {
+      alert(`Oops! You should use the "${activeLesson.targetTable}" table for this lesson.`);
+      return;
+    }
+
+    // Check for expected nodes
+    const missingNodes = activeLesson.expectedNodes.filter(type => !nodes.some(n => n.type === type));
+    if (missingNodes.length > 0) {
+      alert(`Almost there! Try using the ${missingNodes.join(' and ')} block(s).`);
+      return;
+    }
+
+    // 2. Data validation (In a real app, we'd compare row counts/hashes/signatures)
+    // For MVP, if they have the right blocks and no errors, we count it as pass.
+    alert("🎉 Brilliant! You've mastered this lesson.");
+    setActiveLesson(null);
+  };
 
   // Helper to get active tab data
   const activeTab = getActiveTab();
@@ -44,6 +82,7 @@ export default function Dashboard() {
     if (currentWorkspace) {
       loadWorkspaceQueries();
       fetchTables();
+      fetchHistory();
     }
   }, [currentWorkspace?.id]);
 
@@ -100,6 +139,20 @@ export default function Dashboard() {
       setGeneratedSql('-- Create a tab to start building');
     }
   }, [activeTab?.nodes, activeTab?.edges]);
+  
+  // Auto-save logic (Debounced)
+  useEffect(() => {
+    if (!activeTab || !currentWorkspace) return;
+    
+    const timer = setTimeout(() => {
+      // Only save if there's actually something to save
+      if (activeTab.nodes.length > 0) {
+        handleSaveQuery();
+      }
+    }, 2000); // 2 second debounce
+
+    return () => clearTimeout(timer);
+  }, [activeTab?.nodes, activeTab?.edges, activeTab?.name]);
 
   const loadWorkspaceQueries = async () => {
     try {
@@ -123,6 +176,15 @@ export default function Dashboard() {
       }
     } catch (err) {
       console.error('Failed to load queries');
+    }
+  };
+
+  const fetchHistory = async () => {
+    try {
+      const { data } = await api.get('/query/history');
+      setHistory(data);
+    } catch (err) {
+      console.error('Failed to fetch history');
     }
   };
 
@@ -151,14 +213,16 @@ export default function Dashboard() {
     setIsSaving(true);
     try {
       const payload = {
-        id: typeof activeTab.id === 'number' ? activeTab.id : undefined,
+        id: activeTab.id, // Now uses UUID strings from Postgres
         name: activeTab.name,
         nodes: activeTab.nodes,
         edges: activeTab.edges
       };
       const { data } = await api.post(`/workspaces/${currentWorkspace.id}/queries`, payload);
-      // Update local tab ID if it was new
-      updateTabState(activeTab.id, { id: data.id });
+      // Update local tab ID if it was temporary
+      if (activeTab.id !== data.id) {
+        updateTabState(activeTab.id, { id: data.id });
+      }
     } catch (err) {
       setError('Failed to save query');
     } finally {
@@ -282,8 +346,88 @@ export default function Dashboard() {
         {/* Contextual Sidebar (Changes based on activeModule) */}
         <aside className="w-64 border-r border-dark-800/50 flex flex-col bg-dark-900/10 shrink-0">
           {activeModule === 'practice' && (
-            <div className="p-4 flex-1 overflow-y-auto no-scrollbar">
-              <div className="mb-6">
+            <div className="flex-1 flex flex-col p-4 overflow-y-auto no-scrollbar gap-6">
+              {activeLesson && (
+                <div className="p-4 rounded-xl bg-primary-500/10 border border-primary-500/20 animate-in fade-in slide-in-from-top-2 duration-300">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2 text-primary-500">
+                      <AlertCircle className="w-4 h-4" />
+                      <span className="text-[10px] font-black uppercase tracking-widest">Challenge Active</span>
+                    </div>
+                    <button 
+                      onClick={() => setActiveLesson(null)} 
+                      className="text-[10px] text-dark-500 hover:text-white transition-colors font-bold uppercase"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <h3 className="text-sm font-bold text-white mb-2">{activeLesson.title}</h3>
+                  <p className="text-[11px] text-dark-300 leading-relaxed mb-4">{activeLesson.instructions}</p>
+                  <div className="p-2.5 rounded-lg bg-dark-900/50 border border-dark-800">
+                    <p className="text-[9px] font-bold text-dark-500 uppercase tracking-widest mb-1.5">Target Table</p>
+                    <div className="flex items-center gap-2 text-xs text-primary-400 font-mono">
+                      <Database className="w-3.5 h-3.5" />
+                      {activeLesson.targetTable}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between mb-3 px-1">
+                  <h2 className="text-[10px] font-bold text-dark-500 uppercase tracking-widest">Saved Queries</h2>
+                  <button onClick={() => addTab()} className="p-1 hover:bg-dark-800 rounded-md group">
+                    <Plus className="w-3.5 h-3.5 text-dark-400 group-hover:text-primary-400" />
+                  </button>
+                </div>
+                <div className="space-y-1 mb-6">
+                  {tabs.map(tab => (
+                    <button 
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`flex items-center gap-2 w-full px-3 py-2 rounded-xl text-xs border transition-all ${
+                        activeTabId === tab.id 
+                          ? 'bg-primary-500/10 border-primary-500/30 text-primary-400 font-bold' 
+                          : 'bg-dark-800/20 border-transparent text-dark-400 hover:border-dark-700'
+                      }`}
+                    >
+                      <FileCode className={`w-3.5 h-3.5 ${activeTabId === tab.id ? 'text-primary-500' : 'text-dark-500'}`} />
+                      <span className="truncate">{tab.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-3 px-1">
+                  <h2 className="text-[10px] font-bold text-dark-500 uppercase tracking-widest">Recent Activity</h2>
+                  <Activity className="w-3.5 h-3.5 text-dark-500" />
+                </div>
+                <div className="space-y-2 mb-6">
+                  {history.slice(0, 5).map((run) => (
+                    <div key={run.id} className="p-2 rounded-xl bg-dark-900/50 border border-dark-800/50">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className={`text-[8px] font-black uppercase tracking-tighter ${
+                          run.status === 'success' ? 'text-green-500' : 'text-red-500'
+                        }`}>
+                          {run.status}
+                        </span>
+                        <span className="text-[8px] text-dark-600">
+                          {new Date(run.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-dark-300 font-mono truncate">
+                        {run.execution_time_ms}ms • {run.error_message || 'Query Successful'}
+                      </div>
+                    </div>
+                  ))}
+                  {history.length === 0 && (
+                    <p className="text-[10px] text-dark-600 italic px-1">No recent runs...</p>
+                  )}
+                </div>
+              </div>
+
+              <div>
                 <div className="flex items-center justify-between mb-3 px-1">
                   <h2 className="text-[10px] font-bold text-dark-500 uppercase tracking-widest">Datasets</h2>
                   <label className="p-1 hover:bg-dark-800 rounded-md cursor-pointer group">
@@ -313,7 +457,7 @@ export default function Dashboard() {
               <div>
                 <h2 className="text-[10px] font-bold text-dark-500 uppercase tracking-widest mb-3 px-1">SQL Blocks</h2>
                 <div className="grid grid-cols-1 gap-2">
-                  {['SELECT', 'FROM', 'WHERE', 'LIMIT', 'ORDER BY', 'GROUP BY', 'JOIN', 'AGGREGATE'].map(block => (
+                  {['SELECT', 'FROM', 'WHERE', 'LIMIT', 'ORDER BY', 'GROUP BY', 'JOIN', 'AGGREGATE', 'DISTINCT', 'HAVING', 'UNION'].map(block => (
                     <div 
                       key={block}
                       draggable
@@ -332,23 +476,37 @@ export default function Dashboard() {
           )}
 
           {activeModule === 'learn' && (
-            <div className="p-4 flex-1 overflow-y-auto no-scrollbar">
-              <h2 className="text-[10px] font-bold text-dark-500 uppercase tracking-widest mb-4 px-1">SQL Courses</h2>
-              <div className="space-y-3">
-                {[
-                  { title: 'The Basics', progress: 100 },
-                  { title: 'Filtering Data', progress: 60 },
-                  { title: 'Joins & Unions', progress: 0 },
-                  { title: 'Subqueries', progress: 0 },
-                ].map((course, i) => (
-                  <div key={i} className="glass-card p-4 hover:border-primary-500/30 border-dark-800 transition-all cursor-pointer">
-                    <h3 className="text-xs font-bold text-white mb-1">{course.title}</h3>
-                    <div className="h-1 w-full bg-dark-800 rounded-full overflow-hidden mt-2">
-                      <div className="h-full bg-primary-500" style={{ width: `${course.progress}%` }} />
+            <div className="p-6 flex-1 overflow-y-auto no-scrollbar">
+              <div className="max-w-4xl mx-auto">
+                <h2 className="text-xl font-bold text-white mb-2">Interactive Learning Path</h2>
+                <p className="text-dark-400 text-sm mb-8">Master SQL step-by-step with visual coding challenges.</p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {SQL_LESSONS.map((lesson) => (
+                    <div key={lesson.id} className="glass-card p-5 group hover:border-primary-500/50 transition-all flex flex-col">
+                      <div className="flex items-start justify-between mb-4">
+                        <div className="p-2.5 rounded-xl bg-primary-500/10 text-primary-500">
+                          <BookOpen className="w-5 h-5" />
+                        </div>
+                        <span className={`text-[10px] font-bold px-2 py-1 rounded-full uppercase tracking-widest ${
+                          lesson.level === 'Beginner' ? 'bg-green-500/10 text-green-500' : 'bg-orange-500/10 text-orange-500'
+                        }`}>
+                          {lesson.level}
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-bold text-white mb-2">{lesson.title}</h3>
+                      <p className="text-xs text-dark-400 line-clamp-2 mb-6 flex-1">{lesson.description}</p>
+                      
+                      <button 
+                        onClick={() => handleStartLesson(lesson)}
+                        className="w-full py-2.5 rounded-xl bg-dark-800 text-dark-300 text-xs font-bold hover:bg-primary-500 hover:text-white transition-all flex items-center justify-center gap-2 group/btn"
+                      >
+                        Start Challenge
+                        <ChevronRight className="w-3.5 h-3.5 group-hover/btn:translate-x-0.5 transition-transform" />
+                      </button>
                     </div>
-                    <p className="text-[9px] text-dark-500 mt-2 uppercase tracking-widest font-bold">{course.progress}% Completed</p>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             </div>
           )}
@@ -415,28 +573,44 @@ export default function Dashboard() {
                             Results {activeTab.lastQueryResult?.rowCount ? `(${activeTab.lastQueryResult.rowCount})` : ''}
                           </button>
                         </div>
-
-                        <button 
-                          disabled={activeTab.isExecuting || !activeTab.nodes.some(n => n.type === 'SELECT')}
-                          onClick={async () => {
-                            const query = generateQueryJson(activeTab.nodes, activeTab.edges);
-                            updateTabState(activeTab.id, { isExecuting: true, queryError: null });
-                            try {
-                              const { data } = await api.post('/query/run', query);
-                              updateTabState(activeTab.id, { lastQueryResult: data });
-                              setActiveViewTab('results');
-                            } catch (err) {
-                              updateTabState(activeTab.id, { queryError: err.response?.data?.error || 'Failed' });
-                              setActiveViewTab('results');
-                            } finally {
-                              updateTabState(activeTab.id, { isExecuting: false });
-                            }
-                          }}
-                          className="glass-btn-primary py-1 px-4 text-[10px] font-bold flex items-center gap-2"
-                        >
-                          {activeTab.isExecuting ? <Loader className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3 fill-current" />}
-                          EXECUTE
-                        </button>
+                        <div className="flex items-center gap-3">
+                          {activeLesson && (
+                            <button 
+                              onClick={checkAnswer}
+                              className="flex items-center gap-2 px-3 py-1 bg-primary-600/20 hover:bg-primary-600/30 text-primary-500 border border-primary-500/30 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              Submit Challenge
+                            </button>
+                          )}
+                          <div className={activeLesson ? "h-4 w-[1px] bg-dark-800" : ""} />
+                          <button 
+                            disabled={activeTab.isExecuting || !activeTab.nodes.some(n => n.type === 'SELECT')}
+                            onClick={async () => {
+                              const query = generateQueryJson(activeTab.nodes, activeTab.edges);
+                              updateTabState(activeTab.id, { isExecuting: true, queryError: null });
+                              try {
+                                const { data } = await api.post('/query/run', query);
+                                updateTabState(activeTab.id, { 
+                                  lastQueryResult: data,
+                                  isExecuting: false 
+                                });
+                                fetchHistory(); // Refresh history
+                                setActiveViewTab('results');
+                              } catch (err) {
+                                updateTabState(activeTab.id, { 
+                                  queryError: err.response?.data?.error || 'Execution failed',
+                                  isExecuting: false 
+                                });
+                                fetchHistory(); // Refresh history even on fail
+                              }
+                            }}
+                            className="flex items-center gap-2 px-3 py-1 bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white rounded-lg text-[10px] font-black uppercase tracking-widest transition-all shadow-[0_0_15px_rgba(59,130,246,0.3)]"
+                          >
+                            {activeTab.isExecuting ? <Loader className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3 fill-current" />}
+                            Run Query
+                          </button>
+                        </div>
                       </div>
 
                       <div className="flex-1 overflow-auto">

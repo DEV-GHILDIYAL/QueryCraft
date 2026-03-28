@@ -4,19 +4,23 @@ const useStore = create((set, get) => ({
   // Auth State
   user: JSON.parse(localStorage.getItem('user')) || null,
   token: localStorage.getItem('token') || null,
+  tenantId: localStorage.getItem('tenantId') || null,
   
-  setAuth: (user, token) => {
+  setAuth: (user, token, tenantId) => {
     localStorage.setItem('user', JSON.stringify(user));
     localStorage.setItem('token', token);
-    set({ user, token });
+    localStorage.setItem('tenantId', tenantId);
+    set({ user, token, tenantId });
   },
   
   logout: () => {
     localStorage.removeItem('user');
     localStorage.removeItem('token');
+    localStorage.removeItem('tenantId');
     set({ 
       user: null, 
       token: null, 
+      tenantId: null,
       workspaces: [], 
       currentWorkspace: null,
       tabs: [],
@@ -28,12 +32,14 @@ const useStore = create((set, get) => ({
   // Workspace State
   workspaces: [],
   currentWorkspace: null,
+  history: [],
   setWorkspaces: (workspaces) => set({ workspaces }),
   setCurrentWorkspace: (workspace) => set({ 
     currentWorkspace: workspace,
     tabs: [], // Clear tabs when switching workspace (will load from API)
     activeTabId: null
   }),
+  setHistory: (history) => set({ history }),
 
   // Multi-Tab Visual Builder State
   // Tab structure: { id, name, nodes: [], edges: [], lastQueryResult: null, queryError: null, isExecuting: false }

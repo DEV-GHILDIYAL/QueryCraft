@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Database, Mail, Lock, ArrowRight, Loader, CheckCircle } from 'lucide-react';
 import api from '../lib/api';
+import useStore from '../store/useStore';
 
 export default function Signup() {
   const [email, setEmail] = useState('');
@@ -10,6 +11,7 @@ export default function Signup() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const setAuth = useStore(state => state.setAuth);
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
@@ -22,7 +24,10 @@ export default function Signup() {
     setError('');
     
     try {
-      await api.post('/auth/signup', { email, password });
+      const { data } = await api.post('/auth/signup', { email, password });
+      // In the new backend, signup returns tenantId. 
+      // We can either redirect to login OR auto-login. 
+      // Let's stick to the success message then redirect for simplicity unless user asks otherwise.
       setSuccess(true);
       setTimeout(() => navigate('/login'), 2000);
     } catch (err) {

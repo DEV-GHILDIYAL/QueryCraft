@@ -1,12 +1,15 @@
 const express = require('express');
-const { run, all, get } = require('../lib/masterDb');
+const dbManager = require('../lib/dbManager');
 const router = express.Router();
 
-// List workspaces for the authenticated user
+// List workspaces for the authenticated tenant
 router.get('/', async (req, res) => {
-  const userId = req.user.userId;
+  const tenantId = req.headers['x-tenant-id'];
   try {
-    const workspaces = await all('SELECT * FROM workspaces WHERE user_id = ? ORDER BY created_at DESC', [userId]);
+    const workspaces = await dbManager.all(tenantId, 
+      'SELECT * FROM workspaces WHERE tenant_id = $1 ORDER BY created_at DESC', 
+      [tenantId]
+    );
     res.json(workspaces);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch workspaces' });
@@ -15,14 +18,18 @@ router.get('/', async (req, res) => {
 
 // Create a new workspace
 router.post('/', async (req, res) => {
+  const tenantId = req.headers['x-tenant-id'];
   const userId = req.user.userId;
   const { name } = req.body;
 
   if (!name) return res.status(400).json({ error: 'Workspace name is required' });
 
   try {
-    const result = await run('INSERT INTO workspaces (user_id, name) VALUES (?, ?)', [userId, name]);
-    res.status(201).json({ id: result.lastID, name, user_id: userId });
+    const results = await dbManager.all(tenantId, 
+      'INSERT INTO workspaces (tenant_id, user_id, name) VALUES ($1, $2, $3) RETURNING *', 
+      [tenantId, userId, name]
+    );
+    res.status(201).json(results[0]);
   } catch (error) {
     res.status(500).json({ error: 'Failed to create workspace' });
   }
@@ -30,15 +37,11 @@ router.post('/', async (req, res) => {
 
 // Delete a workspace
 router.delete('/:id', async (req, res) => {
-  const userId = req.user.userId;
+  const tenantId = req.headers['x-tenant-id'];
   const workspaceId = req.params.id;
 
   try {
-    // Verify ownership
-    const workspace = await get('SELECT * FROM workspaces WHERE id = ? AND user_id = ?', [workspaceId, userId]);
-    if (!workspace) return res.status(404).json({ error: 'Workspace not found' });
-
-    await run('DELETE FROM workspaces WHERE id = ?', [workspaceId]);
+    await dbManager.run(tenantId, 'DELETE FROM workspaces WHERE id = $1', [workspaceId]);
     res.json({ message: 'Workspace deleted successfully' });
   } catch (error) {
     res.status(500).json({ error: 'Failed to delete workspace' });
@@ -47,15 +50,14 @@ router.delete('/:id', async (req, res) => {
 
 // Get queries (tabs) for a workspace
 router.get('/:id/queries', async (req, res) => {
-  const userId = req.user.userId;
+  const tenantId = req.headers['x-tenant-id'];
   const workspaceId = req.params.id;
 
   try {
-    // Verify workspace ownership
-    const workspace = await get('SELECT * FROM workspaces WHERE id = ? AND user_id = ?', [workspaceId, userId]);
-    if (!workspace) return res.status(404).json({ error: 'Workspace not found or unauthorized' });
-
-    const queries = await all('SELECT * FROM queries WHERE workspace_id = ? ORDER BY created_at DESC', [workspaceId]);
+    const queries = await dbManager.all(tenantId, 
+      'SELECT * FROM queries WHERE workspace_id = $1 ORDER BY created_at DESC', 
+      [workspaceId]
+    );
     res.json(queries);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch queries' });
@@ -64,6 +66,7 @@ router.get('/:id/queries', async (req, res) => {
 
 // Save/Update a query (tab)
 router.post('/:id/queries', async (req, res) => {
+  const tenantId = req.headers['x-tenant-id'];
   const userId = req.user.userId;
   const workspaceId = req.params.id;
   const { id, name, nodes, edges } = req.body;
@@ -73,29 +76,26 @@ router.post('/:id/queries', async (req, res) => {
   }
 
   try {
-    // Verify workspace ownership
-    const workspace = await get('SELECT * FROM workspaces WHERE id = ? AND user_id = ?', [workspaceId, userId]);
-    if (!workspace) return res.status(404).json({ error: 'Workspace not found or unauthorized' });
-
     const nodesJson = JSON.stringify(nodes);
     const edgesJson = JSON.stringify(edges);
 
     if (id) {
-      // Update existing query
-      await run(
-        'UPDATE queries SET name = ?, nodes_json = ?, edges_json = ? WHERE id = ? AND workspace_id = ?',
+      // Update existing query (Scoped by workspace_id and RLS)
+      await dbManager.run(tenantId,
+        'UPDATE queries SET name = $1, nodes_json = $2, edges_json = $3 WHERE id = $4 AND workspace_id = $5',
         [name, nodesJson, edgesJson, id, workspaceId]
       );
       res.json({ id, name, workspace_id: workspaceId });
     } else {
       // Create new query
-      const result = await run(
-        'INSERT INTO queries (workspace_id, name, nodes_json, edges_json) VALUES (?, ?, ?, ?)',
-        [workspaceId, name, nodesJson, edgesJson]
+      const results = await dbManager.all(tenantId,
+        'INSERT INTO queries (tenant_id, user_id, workspace_id, name, nodes_json, edges_json) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+        [tenantId, userId, workspaceId, name, nodesJson, edgesJson]
       );
-      res.status(201).json({ id: result.lastID, name, workspace_id: workspaceId });
+      res.status(201).json({ id: results[0].id, name, workspace_id: workspaceId });
     }
   } catch (error) {
+    console.error('Save query error:', error);
     res.status(500).json({ error: 'Failed to save query' });
   }
 });

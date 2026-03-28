@@ -19,7 +19,7 @@ export default function Login() {
     
     try {
       const { data } = await api.post('/auth/login', { email, password });
-      setAuth({ id: data.userId, email: data.email }, data.token);
+      setAuth({ id: data.userId, email: data.email }, data.token, data.tenantId);
       navigate('/');
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to login. Please try again.');
